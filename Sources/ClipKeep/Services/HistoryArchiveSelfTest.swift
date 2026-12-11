@@ -26,6 +26,7 @@ enum HistoryArchiveSelfTest {
             sharedPayloadSurvivesRemoval,
             repeatedCopyKeepsImageWhenSaveFails,
             unsafePayloadNameStaysInsidePayloads,
+            historyFileIsCompact,
             copyLeavesClipboardWhenClipIsEmpty,
             ImageCaptureSelfTest.run,
         ]
@@ -538,9 +539,27 @@ enum HistoryArchiveSelfTest {
 
         var tight = AppSettings.default
         tight.maxPayloadStorageMB = 1
-        let budgetRoot = root.appendingPathComponent("budget", isDirectory: true)
         let heavy = paddedPNG(1_200 * 1024)
         let heavyName = "\(sharedID.uuidString).png"
+        let smallName = "\(UUID(uuidString: "55555555-5555-5555-5555-555555555555")!.uuidString).png"
+        let textID = UUID(uuidString: "44444444-4444-4444-4444-444444444444")!
+        let smallID = UUID(uuidString: "55555555-5555-5555-5555-555555555555")!
+
+        func plant(_ directory: URL, items: [ClipboardItem], files: [(String, Data)]) -> String? {
+            do {
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                let payloads = directory.appendingPathComponent("Payloads", isDirectory: true)
+                try FileManager.default.createDirectory(at: payloads, withIntermediateDirectories: true)
+                for (name, data) in files {
+                    try data.write(to: payloads.appendingPathComponent(name))
+                }
+                try encoder.encode(items).write(to: directory.appendingPathComponent("history.json"))
+            } catch {
+                return error.localizedDescription
+            }
+            return nil
+        }
+
         let first = sampleItem(
             id: sharedID,
             createdAt: stamp,
@@ -557,26 +576,76 @@ enum HistoryArchiveSelfTest {
             imagePayloadName: heavyName,
             contentHash: "hash-heavy-two"
         )
-        do {
-            try FileManager.default.createDirectory(at: budgetRoot, withIntermediateDirectories: true)
-            try FileManager.default.createDirectory(
-                at: budgetRoot.appendingPathComponent("Payloads", isDirectory: true),
-                withIntermediateDirectories: true
-            )
-            try heavy.write(
-                to: budgetRoot.appendingPathComponent("Payloads").appendingPathComponent(heavyName)
-            )
-            try encoder.encode([first, second]).write(to: budgetRoot.appendingPathComponent("history.json"))
-        } catch {
-            return "could not plant a shared image over the budget: \(error.localizedDescription)"
+        let note = sampleItem(
+            id: textID,
+            createdAt: stamp.addingTimeInterval(30),
+            kind: .text,
+            preview: "note",
+            text: "note",
+            contentHash: "hash-note"
+        )
+        let budgetRoot = root.appendingPathComponent("budget", isDirectory: true)
+        if let error = plant(budgetRoot, items: [note, first, second], files: [(heavyName, heavy)]) {
+            return "could not plant a shared image over the budget: \(error)"
         }
         let budgetStore = HistoryStore(storageDirectory: budgetRoot, settings: tight)
-        guard budgetStore.items.count == 2 else {
-            return "budget removed a shared image that is still in use (\(budgetStore.items.count) left)"
+        guard budgetStore.items.map(\.id) == [textID] else {
+            return "budget kept unpinned clips that share an image (\(budgetStore.items.map(\.preview)))"
         }
         guard FileManager.default.fileExists(
             atPath: budgetStore.payloadsDir.appendingPathComponent(heavyName).path
-        ) else { return "budget deleted the shared image" }
+        ) == false else { return "budget kept a shared image nobody pinned" }
+
+        let pinnedClip = sampleItem(
+            id: pinnedID,
+            createdAt: stamp,
+            isPinned: true,
+            kind: .image,
+            preview: "pinned",
+            imagePayloadName: heavyName,
+            contentHash: "hash-heavy-pinned"
+        )
+        let pinnedRoot = root.appendingPathComponent("pinned-budget", isDirectory: true)
+        if let error = plant(pinnedRoot, items: [pinnedClip, second], files: [(heavyName, heavy)]) {
+            return "could not plant a pinned shared image: \(error)"
+        }
+        let pinnedStore = HistoryStore(storageDirectory: pinnedRoot, settings: tight)
+        guard Set(pinnedStore.items.map(\.id)) == [pinnedID, otherID] else {
+            return "budget removed a shared image a pinned clip still uses"
+        }
+        guard FileManager.default.fileExists(
+            atPath: pinnedStore.payloadsDir.appendingPathComponent(heavyName).path
+        ) else { return "budget deleted an image a pinned clip still uses" }
+        guard pinnedStore.isPayloadBudgetExceeded else {
+            return "pinned shared image was not reported over budget"
+        }
+
+        let newer = sampleItem(
+            id: smallID,
+            createdAt: stamp.addingTimeInterval(40),
+            kind: .image,
+            preview: "newer",
+            imagePayloadName: smallName,
+            contentHash: "hash-heavy-newer"
+        )
+        let mixedRoot = root.appendingPathComponent("mixed-budget", isDirectory: true)
+        if let error = plant(
+            mixedRoot,
+            items: [first, second, newer],
+            files: [(heavyName, heavy), (smallName, paddedPNG(200 * 1024))]
+        ) {
+            return "could not plant a shared image beside a smaller one: \(error)"
+        }
+        let mixedStore = HistoryStore(storageDirectory: mixedRoot, settings: tight)
+        guard mixedStore.items.map(\.id) == [smallID] else {
+            return "budget kept the older shared image (\(mixedStore.items.map(\.preview)))"
+        }
+        guard FileManager.default.fileExists(
+            atPath: mixedStore.payloadsDir.appendingPathComponent(heavyName).path
+        ) == false else { return "budget kept the older shared file" }
+        guard FileManager.default.fileExists(
+            atPath: mixedStore.payloadsDir.appendingPathComponent(smallName).path
+        ) else { return "budget deleted the newer image that fit" }
         return nil
     }
 
@@ -653,6 +722,55 @@ enum HistoryArchiveSelfTest {
         return nil
     }
 
+    private static func historyFileIsCompact() -> String? {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("clipkeep-compact-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let item = sampleItem(
+            id: UUID(uuidString: "77777777-8888-9999-AAAA-BBBBBBBBBBBB")!,
+            createdAt: stamp,
+            isPinned: true,
+            kind: .text,
+            preview: "line",
+            text: "one\ntwo",
+            contentHash: "hash-compact"
+        )
+        let pretty = JSONEncoder()
+        pretty.outputFormatting = [.prettyPrinted, .sortedKeys]
+        pretty.dateEncodingStrategy = .iso8601
+        let historyURL = root.appendingPathComponent("history.json")
+        do {
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            try pretty.encode([item]).write(to: historyURL)
+        } catch {
+            return "could not plant a pretty history: \(error.localizedDescription)"
+        }
+
+        let store = HistoryStore(storageDirectory: root, settings: .default)
+        guard store.items.count == 1, store.items[0].text == "one\ntwo", store.items[0].isPinned else {
+            return "compact rewrite changed the clip"
+        }
+        guard let saved = try? Data(contentsOf: historyURL) else { return "compact history was not written" }
+        if saved.contains(0x0A) || saved.contains(0x0D) {
+            return "history.json is still pretty-printed"
+        }
+
+        let again = HistoryStore(storageDirectory: root, settings: .default)
+        guard again.items.count == 1, again.items[0].id == item.id else { return "second load changed the clip" }
+        guard (try? Data(contentsOf: historyURL)) == saved else { return "second load rewrote compact history" }
+
+        let freshRoot = root.appendingPathComponent("fresh", isDirectory: true)
+        let fresh = HistoryStore(storageDirectory: freshRoot, settings: .default)
+        fresh.add(item)
+        guard let written = try? Data(contentsOf: freshRoot.appendingPathComponent("history.json")) else {
+            return "new history.json was not written"
+        }
+        if written.contains(0x0A) || written.contains(0x0D) {
+            return "new history.json was pretty-printed"
+        }
+        return nil
+    }
+
     private static func copyLeavesClipboardWhenClipIsEmpty() -> String? {
         let pasteboard = NSPasteboard(name: NSPasteboard.Name("ClipKeepSelfTest.\(UUID().uuidString)"))
         pasteboard.clearContents()
@@ -671,6 +789,12 @@ enum HistoryArchiveSelfTest {
         }
         guard pasteboard.string(forType: .string) == "sentinel" else {
             return "copying a missing file cleared the clipboard"
+        }
+        guard monitor.copyToPasteboard(missing) == false else {
+            return "missing file reported a successful copy"
+        }
+        guard monitor.copyUnavailableMessage == ClipboardMonitor.copyUnavailableNotice else {
+            return "missing file did not say the clip is unavailable"
         }
 
         let root = FileManager.default.temporaryDirectory

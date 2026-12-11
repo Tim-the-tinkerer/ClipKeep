@@ -21,6 +21,9 @@ struct HistoryPanelView: View {
         VStack(spacing: 0) {
             header
             Divider()
+            if let message = monitor.copyUnavailableMessage {
+                unavailableNotice(message)
+            }
             if filtered.isEmpty {
                 emptyState
             } else {
@@ -67,6 +70,7 @@ struct HistoryPanelView: View {
         }
         .onDisappear {
             session.remove()
+            monitor.copyUnavailableMessage = nil
         }
         .onChange(of: filtered.map(\.id)) { _ in
             session.ensureSelectionValid()
@@ -128,6 +132,20 @@ struct HistoryPanelView: View {
             .background(RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .controlBackgroundColor)))
         }
         .padding(12)
+    }
+
+    private func unavailableNotice(_ message: String) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: "exclamationmark.triangle.fill")
+            Text(message)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .font(.caption)
+        .foregroundStyle(.primary)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background(Color.orange.opacity(0.18))
+        .accessibilityLabel(message)
     }
 
     private var list: some View {

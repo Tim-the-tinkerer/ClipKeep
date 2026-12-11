@@ -1,6 +1,6 @@
 # ClipKeep
 
-**Version 1.2.3** (build 10) — a native macOS menu bar app that keeps a local clipboard history, with privacy exclusions for password managers and other sensitive apps.
+**Version 1.2.5** (build 12) — a native macOS menu bar app that keeps a local clipboard history, with privacy exclusions for password managers and other sensitive apps.
 
 **Source & updates:** [github.com/Tim-the-tinkerer/ClipKeep](https://github.com/Tim-the-tinkerer/ClipKeep)
 
@@ -12,7 +12,7 @@ See [CHANGELOG.md](CHANGELOG.md) for release notes.
 - **History** for text, rich text (detected as RTF, **stored as plain text**), images, and file lists
 - **Search**, pin, delete, and one-click re-copy
 - **Pinned clips survive clears** — **Clear Unpinned** removes everything else; pinned items stay (and are never trimmed by the max-history or image-storage limits)
-- **Image payloads on disk** — PNGs under `Payloads/`; `history.json` stays lean (metadata + filenames). A copied image file is snapshotted there too, and the original path is kept.
+- **Image payloads on disk** — PNGs under `Payloads/`; `history.json` is compact JSON (metadata + filenames). A copied image file is snapshotted there too, and the original path is kept.
 - **Configurable image storage budget** (default 200 MB)
 - **File clips with security-scoped bookmarks** when the system provides resolvable URLs
 - **Keyboard-friendly** — ↑/↓, Return, Delete in the panel; global hotkey (default **⌘⇧V**)
@@ -62,7 +62,7 @@ Writes `Assets/AppIcon.iconset/` (Apple `iconutil` names: `icon_<size>.png` and 
 | Action | How |
 |--------|-----|
 | Open history | Click the clipboard icon, or global hotkey (default **⌘⇧V**) |
-| Copy an item | Click a row, or select + **Return** |
+| Copy an item | Click a row, or select + **Return**. If the clip is gone, the panel stays open and says so |
 | Move selection | **↑** / **↓** |
 | Delete selection | **Delete** |
 | Pin / unpin | Right-click → **Pin**, or **⌘P** when selected |
@@ -93,12 +93,14 @@ ClipKeep **avoids storing secrets marked as concealed or copied while an exclude
 
 ```text
 ~/Library/Application Support/ClipKeep/
-├── history.json          # metadata, text, file paths/bookmarks (no large image Base64)
+├── history.json          # compact JSON: metadata, text, file paths/bookmarks (no large image Base64)
 └── Payloads/
     └── <UUID>.png        # image bytes
 ```
 
 File clips still record display paths (which may include usernames or folder names) plus security-scoped bookmarks when creation succeeds. A copied image file is also written into `Payloads/` as a PNG, so the picture remains if the original file moves. A copy that mixes images with other files stays a file list.
+
+`history.json` is one compact JSON array, with sorted keys and ISO-8601 dates. A pretty-printed file is rewritten in that form the next time ClipKeep loads it. The clip records stay the same.
 
 ### History file
 
@@ -111,12 +113,12 @@ The file stays on this Mac. Settings (hotkey, exclusions, limits, launch at logi
 
 Opening a `.clipkeep` file launches ClipKeep and asks the same question.
 
-Format **CLIPKEEP/1** is a single file with magic `CKH1` (little-endian). It contains `manifest.json`, `history.json` (the same clip records as the live store), and `payloads/<uuid>.png`. Images are PNG. A path that leaves the file, or a payload that is not a PNG, is refused and the current history is left unchanged.
+Format **CLIPKEEP/1** is a single file with magic `CKH1` (little-endian). It contains `manifest.json`, `history.json` (the same clip records as the live store), and `payloads/<uuid>.png`. The `history.json` inside this file stays pretty-printed. Images are PNG. A path that leaves the file, or a payload that is not a PNG, is refused and the current history is left unchanged.
 
 ## Settings
 
 - Max history items (default 100; **unpinned** only)
-- Image storage budget in MB (default 200; 0 = unlimited; **unpinned** images trimmed first)
+- Image storage budget in MB (default 200; 0 = unlimited). Oldest **unpinned** images are trimmed first. Clips that share one picture are removed together. A picture used by a pinned clip stays
 - Capture toggles: text; rich text (stored as plain); images; files
 - Global hotkey enable + record shortcut (default ⌘⇧V)
 - Respect concealed pasteboard
@@ -131,7 +133,7 @@ Format **CLIPKEEP/1** is a single file with magic `CKH1` (little-endian). It con
 ```
 ClipKeep/
   Package.swift
-  AppInfo.plist              # Bundle ID + version (1.2.3 / build 10)
+  AppInfo.plist              # Bundle ID + version (1.2.5 / build 12)
   build-app.sh               # Release build → ClipKeep.app
   CHANGELOG.md
   Assets/
@@ -149,9 +151,9 @@ ClipKeep/
 
 | Field | Location | Current |
 |-------|----------|---------|
-| Marketing version | `CFBundleShortVersionString` in `AppInfo.plist` | **1.2.3** |
-| Build number | `CFBundleVersion` in `AppInfo.plist` | **10** |
-| UI display | `AppVersion` (reads packaged Info.plist) | e.g. `1.2.3 (10)` |
+| Marketing version | `CFBundleShortVersionString` in `AppInfo.plist` | **1.2.5** |
+| Build number | `CFBundleVersion` in `AppInfo.plist` | **12** |
+| UI display | `AppVersion` (reads packaged Info.plist) | e.g. `1.2.5 (12)` |
 
 Release history: [CHANGELOG.md](CHANGELOG.md).
 

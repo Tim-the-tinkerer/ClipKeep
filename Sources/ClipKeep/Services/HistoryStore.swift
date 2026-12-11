@@ -25,7 +25,8 @@ final class HistoryStore: ObservableObject {
     let payloadsDir: URL
     private let encoder: JSONEncoder = {
         let e = JSONEncoder()
-        e.outputFormatting = [.prettyPrinted, .sortedKeys]
+        // Compact JSON. Sorted keys keep repeated saves byte-stable.
+        e.outputFormatting = [.sortedKeys]
         e.dateEncodingStrategy = .iso8601
         return e
     }()
@@ -636,7 +637,9 @@ final class HistoryStore: ObservableObject {
     }
 
     /// Item-count trim, then the image budget. Does not delete files.
-    /// Pinned clips stay. Text-only clips stay when removing them would not free image bytes.
+    /// Pinned clips stay. A PNG named by a pinned clip stays, and so do the unpinned clips that share it.
+    /// Unpinned clips that share a PNG are removed together, oldest group first, so the file can be freed.
+    /// Text-only clips stay when removing them would not free image bytes.
     /// The budget is the sum of payloads these items name, counted once per file.
     private func limit(_ source: [ClipboardItem]) -> LimitedHistory {
         let sorted = sortedItems(source)
@@ -661,33 +664,42 @@ final class HistoryStore: ObservableObject {
         var total = referencedPayloadBytes(kept)
         var stillOver = false
         if budget > 0, total > budget {
-            var shares: [String: Int] = [:]
-            for item in kept {
+            let pinnedNames = Set(kept.filter(\.isPinned).compactMap(\.imagePayloadName))
+            let unpinnedImages = kept.filter { !$0.isPinned && payloadSize(for: $0) > 0 }
+            var groups: [PayloadTrimGroup] = []
+            var groupedNames = Set<String>()
+            for item in unpinnedImages {
                 if let name = item.imagePayloadName {
-                    shares[name, default: 0] += 1
+                    // Removing one reference leaves the file, so a pinned clip keeps every clip that shares it.
+                    if pinnedNames.contains(name) || groupedNames.contains(name) { continue }
+                    groupedNames.insert(name)
+                    let members = unpinnedImages.filter { $0.imagePayloadName == name }
+                    let bytes = payloadFileSize(named: name)
+                    guard bytes > 0, let oldest = members.map(\.createdAt).min() else { continue }
+                    groups.append(PayloadTrimGroup(
+                        ids: members.map(\.id),
+                        payloadName: name,
+                        bytes: bytes,
+                        oldest: oldest
+                    ))
+                } else {
+                    let bytes = Int64(item.imagePNGData?.count ?? 0)
+                    guard bytes > 0 else { continue }
+                    groups.append(PayloadTrimGroup(
+                        ids: [item.id],
+                        payloadName: nil,
+                        bytes: bytes,
+                        oldest: item.createdAt
+                    ))
                 }
             }
-            let candidates = kept
-                .filter { !$0.isPinned && payloadSize(for: $0) > 0 }
-                .sorted { $0.createdAt < $1.createdAt }
-            for item in candidates {
+            for group in groups.sorted(by: { $0.oldest < $1.oldest }) {
                 guard total > budget else { break }
-                let freed: Int64
-                if let name = item.imagePayloadName {
-                    // A file another clip still names is not freed by removing this one.
-                    guard shares[name] == 1 else { continue }
-                    freed = payloadFileSize(named: name)
-                    guard freed > 0 else { continue }
-                    shares[name] = 0
-                } else {
-                    freed = Int64(item.imagePNGData?.count ?? 0)
-                    guard freed > 0 else { continue }
-                }
-                droppedIDs.insert(item.id)
-                if let name = item.imagePayloadName {
+                droppedIDs.formUnion(group.ids)
+                if let name = group.payloadName {
                     droppedPayloads.append(name)
                 }
-                total -= freed
+                total -= group.bytes
             }
             kept = sortedItems(kept.filter { !droppedIDs.contains($0.id) })
             total = referencedPayloadBytes(kept)
@@ -816,6 +828,10 @@ final class HistoryStore: ObservableObject {
         items = decoded
         sortItems()
         var needsPersist = false
+        // A pretty-printed file has raw line breaks. String newlines are escaped, so this only matches formatting.
+        if data.contains(0x0A) || data.contains(0x0D) {
+            needsPersist = true
+        }
         if neutralizeUnsafePayloadNames() {
             needsPersist = true
         }
@@ -910,6 +926,14 @@ private extension ClipboardItem {
             contentHash: contentHash
         )
     }
+}
+
+/// Unpinned clips removed together so one payload file can actually be freed.
+private struct PayloadTrimGroup {
+    var ids: [UUID]
+    var payloadName: String?
+    var bytes: Int64
+    var oldest: Date
 }
 
 /// Payload files created during an import. A class so a thrown error still reports names to roll back.

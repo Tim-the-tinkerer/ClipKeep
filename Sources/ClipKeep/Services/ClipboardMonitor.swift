@@ -7,6 +7,9 @@ final class ClipboardMonitor: ObservableObject {
     @Published private(set) var isPaused = false
     @Published private(set) var lastSkipReason: String?
     @Published private(set) var lastCapturedAt: Date?
+    /// Set when a history copy has nothing left to paste. Cleared after a copy that succeeds.
+    @Published var copyUnavailableMessage: String?
+    static let copyUnavailableNotice = "This clip is no longer available."
 
     private weak var store: HistoryStore?
     private var timer: Timer?
@@ -48,14 +51,20 @@ final class ClipboardMonitor: ObservableObject {
     }
 
     /// Copy a history item back to the pasteboard without re-recording as new if identical.
-    /// The clipboard is left unchanged when the clip has nothing left to paste.
-    func copyToPasteboard(_ item: ClipboardItem) {
+    /// Returns false, and leaves the clipboard unchanged, when the clip has nothing left to paste.
+    @discardableResult
+    func copyToPasteboard(_ item: ClipboardItem) -> Bool {
         let pb = NSPasteboard.general
-        guard write(item, to: pb) else { return }
+        guard write(item, to: pb) else {
+            copyUnavailableMessage = Self.copyUnavailableNotice
+            return false
+        }
+        copyUnavailableMessage = nil
         ignoreNextChangeCount = pb.changeCount
         ignoreContentHash = item.contentHash
         // Promote to top of history
         store?.add(item)
+        return true
     }
 
     /// Place `item` on `pasteboard`. Returns false without clearing when the clip has no pasteable content.

@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.5] — 2026-12-10
+
+### Fixed
+- **Image budget** — Unpinned clips that share one picture are removed together when that picture is over the storage limit. A picture used by a pinned clip stays, including the unpinned clips that share it.
+- **Unavailable clip** — Copying a clip whose file or image is gone leaves the clipboard as it was, keeps the history panel open, and shows “This clip is no longer available.”
+
+## [1.2.4] — 2026-12-10
+
+### Changed
+- **History file** — `history.json` is written as compact JSON. A pretty-printed file is rewritten in that form the next time ClipKeep loads it. The clip records are unchanged. The `history.json` inside a `.clipkeep` export stays pretty-printed.
+
 ## [1.2.3] — 2026-11-23
 
 ### Fixed
@@ -96,6 +107,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Pause capture, settings (max size, capture toggles, launch at login, menu bar count).
 - App bundle packaging via `build-app.sh`.
 
+[1.2.5]: https://github.com/Tim-the-tinkerer/ClipKeep/compare/v1.2.4...v1.2.5
+[1.2.4]: https://github.com/Tim-the-tinkerer/ClipKeep/compare/v1.2.3...v1.2.4
 [1.2.3]: https://github.com/Tim-the-tinkerer/ClipKeep/compare/v1.2.2...v1.2.3
 [1.2.2]: https://github.com/Tim-the-tinkerer/ClipKeep/compare/v1.2.1...v1.2.2
 [1.2.1]: https://github.com/Tim-the-tinkerer/ClipKeep/compare/v1.2.0...v1.2.1

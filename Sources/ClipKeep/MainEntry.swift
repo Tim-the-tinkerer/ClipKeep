@@ -297,8 +297,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func copyItem(_ item: ClipboardItem) {
-        monitor.copyToPasteboard(item)
-        // Brief feedback: close popover after copy (feels like paste menu)
+        // A missing file leaves the clipboard as it was. Keep the panel up so that is visible.
+        guard monitor.copyToPasteboard(item) else { return }
         closePopover()
     }
 

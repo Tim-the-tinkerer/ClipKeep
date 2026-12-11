@@ -19,11 +19,11 @@
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.2.3</string>
+    <string>1.2.5</string>
     <key>CFBundleVersion</key>
-    <string>10</string>
+    <string>12</string>
     <key>CFBundleGetInfoString</key>
-    <string>ClipKeep 1.2.3</string>
+    <string>ClipKeep 1.2.5</string>
     <key>UTExportedTypeDeclarations</key>
     <array>
         <dict>
