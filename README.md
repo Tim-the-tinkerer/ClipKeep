@@ -1,6 +1,6 @@
 # ClipKeep
 
-**Version 1.2.5** (build 12) — a native macOS menu bar app that keeps a local clipboard history, with privacy exclusions for password managers and other sensitive apps.
+**Version 1.2.6** (build 13) — a native macOS menu bar app that keeps a local clipboard history, with privacy exclusions for password managers and other sensitive apps.
 
 **Source & updates:** [github.com/Tim-the-tinkerer/ClipKeep](https://github.com/Tim-the-tinkerer/ClipKeep)
 
@@ -118,7 +118,7 @@ Format **CLIPKEEP/1** is a single file with magic `CKH1` (little-endian). It con
 ## Settings
 
 - Max history items (default 100; **unpinned** only)
-- Image storage budget in MB (default 200; 0 = unlimited). Oldest **unpinned** images are trimmed first. Clips that share one picture are removed together. A picture used by a pinned clip stays
+- Image storage budget in MB (default 200; 0 = unlimited). Oldest **unpinned** images are trimmed first. A shared picture is ranked by its newest clip, and every clip that uses it is removed together. A picture used by a pinned clip stays
 - Capture toggles: text; rich text (stored as plain); images; files
 - Global hotkey enable + record shortcut (default ⌘⇧V)
 - Respect concealed pasteboard
@@ -133,7 +133,7 @@ Format **CLIPKEEP/1** is a single file with magic `CKH1` (little-endian). It con
 ```
 ClipKeep/
   Package.swift
-  AppInfo.plist              # Bundle ID + version (1.2.5 / build 12)
+  AppInfo.plist              # Bundle ID + version (1.2.6 / build 13)
   build-app.sh               # Release build → ClipKeep.app
   CHANGELOG.md
   Assets/
@@ -151,9 +151,9 @@ ClipKeep/
 
 | Field | Location | Current |
 |-------|----------|---------|
-| Marketing version | `CFBundleShortVersionString` in `AppInfo.plist` | **1.2.5** |
-| Build number | `CFBundleVersion` in `AppInfo.plist` | **12** |
-| UI display | `AppVersion` (reads packaged Info.plist) | e.g. `1.2.5 (12)` |
+| Marketing version | `CFBundleShortVersionString` in `AppInfo.plist` | **1.2.6** |
+| Build number | `CFBundleVersion` in `AppInfo.plist` | **13** |
+| UI display | `AppVersion` (reads packaged Info.plist) | e.g. `1.2.6 (13)` |
 
 Release history: [CHANGELOG.md](CHANGELOG.md).
 

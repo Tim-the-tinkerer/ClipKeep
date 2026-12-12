@@ -2,17 +2,17 @@ import Foundation
 
 /// Marketing and build version from the app bundle (`AppInfo.plist` / Info.plist).
 enum AppVersion {
-    /// e.g. "1.2.5" — `CFBundleShortVersionString`
+    /// e.g. "1.2.6" — `CFBundleShortVersionString`
     static var short: String {
-        value(for: "CFBundleShortVersionString") ?? "1.2.5"
+        value(for: "CFBundleShortVersionString") ?? "1.2.6"
     }
 
-    /// e.g. "12" — `CFBundleVersion`
+    /// e.g. "13" — `CFBundleVersion`
     static var build: String {
-        value(for: "CFBundleVersion") ?? "12"
+        value(for: "CFBundleVersion") ?? "13"
     }
 
-    /// Settings / About display string, e.g. "1.2.5 (12)"
+    /// Settings / About display string, e.g. "1.2.6 (13)"
     static var display: String {
         "\(short) (\(build))"
     }

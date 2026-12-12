@@ -638,7 +638,7 @@ final class HistoryStore: ObservableObject {
 
     /// Item-count trim, then the image budget. Does not delete files.
     /// Pinned clips stay. A PNG named by a pinned clip stays, and so do the unpinned clips that share it.
-    /// Unpinned clips that share a PNG are removed together, oldest group first, so the file can be freed.
+    /// Unpinned clips that share a PNG are removed together. Each PNG is ranked by its newest clip.
     /// Text-only clips stay when removing them would not free image bytes.
     /// The budget is the sum of payloads these items name, counted once per file.
     private func limit(_ source: [ClipboardItem]) -> LimitedHistory {
@@ -675,12 +675,12 @@ final class HistoryStore: ObservableObject {
                     groupedNames.insert(name)
                     let members = unpinnedImages.filter { $0.imagePayloadName == name }
                     let bytes = payloadFileSize(named: name)
-                    guard bytes > 0, let oldest = members.map(\.createdAt).min() else { continue }
+                    guard bytes > 0, let latest = members.map(\.createdAt).max() else { continue }
                     groups.append(PayloadTrimGroup(
                         ids: members.map(\.id),
                         payloadName: name,
                         bytes: bytes,
-                        oldest: oldest
+                        latest: latest
                     ))
                 } else {
                     let bytes = Int64(item.imagePNGData?.count ?? 0)
@@ -689,11 +689,11 @@ final class HistoryStore: ObservableObject {
                         ids: [item.id],
                         payloadName: nil,
                         bytes: bytes,
-                        oldest: item.createdAt
+                        latest: item.createdAt
                     ))
                 }
             }
-            for group in groups.sorted(by: { $0.oldest < $1.oldest }) {
+            for group in groups.sorted(by: { $0.latest < $1.latest }) {
                 guard total > budget else { break }
                 droppedIDs.formUnion(group.ids)
                 if let name = group.payloadName {
@@ -933,7 +933,8 @@ private struct PayloadTrimGroup {
     var ids: [UUID]
     var payloadName: String?
     var bytes: Int64
-    var oldest: Date
+    /// Newest clip that names this payload. Older pictures are trimmed first.
+    var latest: Date
 }
 
 /// Payload files created during an import. A class so a thrown error still reports names to roll back.

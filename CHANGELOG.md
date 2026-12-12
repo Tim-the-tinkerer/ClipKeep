@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.6] — 2026-12-11
+
+### Fixed
+- **Image budget** — A shared picture is ranked by its newest clip. A picture copied again today is kept ahead of one last copied yesterday. Every unpinned clip that uses the removed picture still goes together.
+
 ## [1.2.5] — 2026-12-10
 
 ### Fixed
@@ -107,6 +112,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Pause capture, settings (max size, capture toggles, launch at login, menu bar count).
 - App bundle packaging via `build-app.sh`.
 
+[1.2.6]: https://github.com/Tim-the-tinkerer/ClipKeep/compare/v1.2.5...v1.2.6
 [1.2.5]: https://github.com/Tim-the-tinkerer/ClipKeep/compare/v1.2.4...v1.2.5
 [1.2.4]: https://github.com/Tim-the-tinkerer/ClipKeep/compare/v1.2.3...v1.2.4
 [1.2.3]: https://github.com/Tim-the-tinkerer/ClipKeep/compare/v1.2.2...v1.2.3

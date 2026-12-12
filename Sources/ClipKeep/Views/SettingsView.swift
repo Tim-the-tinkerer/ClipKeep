@@ -387,7 +387,7 @@ struct SettingsView: View {
             text += ". Size auto-trim is off."
         } else {
             text +=
-                ". Oldest unpinned images are removed when over budget. Clips that share one picture are removed together. A picture used by a pinned clip stays. Text clips are never deleted to free image space."
+                ". Oldest unpinned images are removed when over budget. A shared picture is ranked by its newest clip, and every clip that uses it is removed together. A picture used by a pinned clip stays. Text clips are never deleted to free image space."
         }
         if store.isPayloadBudgetExceeded {
             text += " Currently over budget — pinned images are never auto-removed."

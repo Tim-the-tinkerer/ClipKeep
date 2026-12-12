@@ -620,32 +620,41 @@ enum HistoryArchiveSelfTest {
             return "pinned shared image was not reported over budget"
         }
 
-        let newer = sampleItem(
-            id: smallID,
-            createdAt: stamp.addingTimeInterval(40),
+        let recentShared = sampleItem(
+            id: otherID,
+            createdAt: stamp.addingTimeInterval(40 * 24 * 60 * 60),
             kind: .image,
-            preview: "newer",
-            imagePayloadName: smallName,
-            contentHash: "hash-heavy-newer"
+            preview: "today",
+            imagePayloadName: heavyName,
+            contentHash: "hash-shared-today"
         )
+        let yesterday = sampleItem(
+            id: smallID,
+            createdAt: stamp.addingTimeInterval(39 * 24 * 60 * 60),
+            kind: .image,
+            preview: "yesterday",
+            imagePayloadName: smallName,
+            contentHash: "hash-yesterday"
+        )
+        let aged = paddedPNG(600 * 1024)
         let mixedRoot = root.appendingPathComponent("mixed-budget", isDirectory: true)
         if let error = plant(
             mixedRoot,
-            items: [first, second, newer],
-            files: [(heavyName, heavy), (smallName, paddedPNG(200 * 1024))]
+            items: [first, recentShared, yesterday],
+            files: [(heavyName, aged), (smallName, aged)]
         ) {
-            return "could not plant a shared image beside a smaller one: \(error)"
+            return "could not plant a recently copied shared image: \(error)"
         }
         let mixedStore = HistoryStore(storageDirectory: mixedRoot, settings: tight)
-        guard mixedStore.items.map(\.id) == [smallID] else {
-            return "budget kept the older shared image (\(mixedStore.items.map(\.preview)))"
+        guard Set(mixedStore.items.map(\.id)) == [sharedID, otherID] else {
+            return "budget evicted a shared image copied more recently (\(mixedStore.items.map(\.preview)))"
         }
         guard FileManager.default.fileExists(
             atPath: mixedStore.payloadsDir.appendingPathComponent(heavyName).path
-        ) == false else { return "budget kept the older shared file" }
+        ) else { return "budget deleted the recently copied shared image" }
         guard FileManager.default.fileExists(
             atPath: mixedStore.payloadsDir.appendingPathComponent(smallName).path
-        ) else { return "budget deleted the newer image that fit" }
+        ) == false else { return "budget kept the image last copied yesterday" }
         return nil
     }
 
