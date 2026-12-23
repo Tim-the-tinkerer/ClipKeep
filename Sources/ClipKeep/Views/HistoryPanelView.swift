@@ -34,6 +34,7 @@ struct HistoryPanelView: View {
         }
         .frame(width: 380, height: 480)
         .background(Color(nsColor: .windowBackgroundColor))
+        .background(PanelWindowReader { session.panelWindow = $0 })
         .confirmationDialog(
             clearUnpinnedDialogTitle,
             isPresented: $showClearUnpinnedConfirm,
@@ -271,6 +272,40 @@ struct HistoryPanelView: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
+    }
+}
+
+/// Reads the popover window so panel shortcuts are not applied to other windows.
+private struct PanelWindowReader: NSViewRepresentable {
+    var onResolve: (NSWindow?) -> Void
+
+    func makeNSView(context: Context) -> NSView {
+        let view = PanelWindowObservingView()
+        view.onResolve = onResolve
+        return view
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        guard let view = nsView as? PanelWindowObservingView else { return }
+        view.onResolve = onResolve
+        view.reportWindow()
+    }
+}
+
+private final class PanelWindowObservingView: NSView {
+    var onResolve: ((NSWindow?) -> Void)?
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        reportWindow()
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        nil
+    }
+
+    func reportWindow() {
+        onResolve?(window)
     }
 }
 

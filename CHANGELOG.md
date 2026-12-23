@@ -7,6 +7,46 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.12] — 2026-12-23
+
+### Fixed
+- **Launch trim** — If ClipKeep cannot rewrite `history.json` while opening, a trimmed clip stays in the panel and its picture stays on disk. A later save that succeeds still applies the limit.
+
+## [1.2.11] — 2026-12-23
+
+### Fixed
+- **History save** — Removing a clip, clearing history, or trimming images deletes the picture only after `history.json` is saved. If that save fails, the clip and its image stay.
+- **Import** — An unrecognized format is rejected before ClipKeep requires `history.json`. A CLIPKEEP/1 or CLIPKEEP/2 file missing `history.json` is still reported as damaged.
+
+## [1.2.10] — 2026-12-23
+
+### Changed
+- **Live history** — A build from before 1.2.7 shows a migrated history as empty. A clip saved by that build overwrites `history.json`. Back up the ClipKeep folder before opening a pre-1.2.7 build.
+
+### Fixed
+- **Import** — An unrecognized history format is rejected before clip records are decoded. A future record shape is reported as unsupported.
+
+## [1.2.9] — 2026-12-23
+
+### Changed
+- **Export format** — New `.clipkeep` files are CLIPKEEP/2. Each clip in the file is an array. ClipKeep still opens CLIPKEEP/1, including older object records and the array records written by 1.2.7. An earlier build reports an unsupported format for a CLIPKEEP/2 file.
+- **Live history** — After `history.json` is rewritten as arrays, a build from before 1.2.7 shows an empty history. The rewritten file remains for 1.2.7 and later.
+
+### Fixed
+- **Image budget** — Shared pictures are grouped in one pass, so a large history does not stall while trimming. The same pictures are removed: unpinned clips that share a PNG go together, ranked by the newest clip, oldest group first. A PNG used by a pinned clip stays.
+
+## [1.2.8] — 2026-12-23
+
+### Fixed
+- **History panel keys** — ↑/↓, Return, Delete, and ⌘P apply while the history panel is the key window. A confirmation, alert, menu, or another window keeps its own keys.
+- **Image files** — ClipKeep reads and exports only a regular PNG in Payloads. A symlink is not followed, and a new image is not written through one. The picture stays on the clip, and the file outside Payloads is left unchanged.
+- **History export** — A full history of 100,000 image clips exports. The file holds those pictures plus `manifest.json` and `history.json`.
+
+## [1.2.7] — 2026-12-23
+
+### Changed
+- **History file** — Each clip in `history.json` is a JSON array. Nulls, a false pin, empty strings, and empty path or bookmark lists are left out. File paths and bookmarks are JSON arrays. An older object-shaped file is rewritten on the next load. A `.clipkeep` export uses the same clip arrays, still pretty-printed, and still imports older object records.
+
 ## [1.2.6] — 2026-12-11
 
 ### Fixed
@@ -112,6 +152,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Pause capture, settings (max size, capture toggles, launch at login, menu bar count).
 - App bundle packaging via `build-app.sh`.
 
+[1.2.12]: https://github.com/Tim-the-tinkerer/ClipKeep/compare/v1.2.11...v1.2.12
+[1.2.11]: https://github.com/Tim-the-tinkerer/ClipKeep/compare/v1.2.10...v1.2.11
+[1.2.10]: https://github.com/Tim-the-tinkerer/ClipKeep/compare/v1.2.9...v1.2.10
+[1.2.9]: https://github.com/Tim-the-tinkerer/ClipKeep/compare/v1.2.8...v1.2.9
+[1.2.8]: https://github.com/Tim-the-tinkerer/ClipKeep/compare/v1.2.7...v1.2.8
+[1.2.7]: https://github.com/Tim-the-tinkerer/ClipKeep/compare/v1.2.6...v1.2.7
 [1.2.6]: https://github.com/Tim-the-tinkerer/ClipKeep/compare/v1.2.5...v1.2.6
 [1.2.5]: https://github.com/Tim-the-tinkerer/ClipKeep/compare/v1.2.4...v1.2.5
 [1.2.4]: https://github.com/Tim-the-tinkerer/ClipKeep/compare/v1.2.3...v1.2.4

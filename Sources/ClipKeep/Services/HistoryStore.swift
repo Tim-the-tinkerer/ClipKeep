@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 import Foundation
 
 /// Persists clipboard history metadata as JSON; image bytes live under Payloads/.
@@ -10,9 +11,11 @@ final class HistoryStore: ObservableObject {
             if persistsSettings {
                 settings.save()
             }
-            // Trimming must rewrite history.json so deleted payloads/items stay gone after relaunch.
+            // A lower limit rewrites history.json before the payload files it drops are deleted.
+            let previousItems = items
+            let retireMark = retiredPayloadNames.count
             if applyLimits() {
-                persist()
+                _ = persistOrRestore(previous: previousItems, retireMark: retireMark)
             }
             objectWillChange.send()
             NotificationCenter.default.post(name: .clipKeepSettingsChanged, object: nil)
@@ -23,9 +26,11 @@ final class HistoryStore: ObservableObject {
     private let rootDir: URL
     private let fileURL: URL
     let payloadsDir: URL
+    /// Payload names to remove after history.json has been rewritten without them.
+    private var retiredPayloadNames: [String] = []
     private let encoder: JSONEncoder = {
         let e = JSONEncoder()
-        // Compact JSON. Sorted keys keep repeated saves byte-stable.
+        // Compact JSON. Clip records are arrays, so key sorting does not apply to them.
         e.outputFormatting = [.sortedKeys]
         e.dateEncodingStrategy = .iso8601
         return e
@@ -67,6 +72,8 @@ final class HistoryStore: ObservableObject {
 
     func add(_ item: ClipboardItem) {
         let item = externalizeImageIfNeeded(item)
+        let previous = items
+        let mark = retiredPayloadNames.count
 
         // A repeated copy of the same content moves to the top. The pin and payload stay.
         // Finder image clips include the file path in the hash, so this only folds a repeated copy of that file.
@@ -97,13 +104,13 @@ final class HistoryStore: ObservableObject {
             items.insert(existing, at: 0)
             thumbnailCache.removeValue(forKey: existing.id)
             _ = applyLimits()
-            persist()
+            _ = persistOrRestore(previous: previous, retireMark: mark)
             return
         }
 
         items.insert(item, at: 0)
         _ = applyLimits()
-        persist()
+        _ = persistOrRestore(previous: previous, retireMark: mark)
     }
 
     /// Number of unpinned items (candidates for "clear unpinned").
@@ -130,23 +137,27 @@ final class HistoryStore: ObservableObject {
 
     func togglePin(_ id: UUID) {
         guard let index = items.firstIndex(where: { $0.id == id }) else { return }
+        let previous = items
+        let mark = retiredPayloadNames.count
         var updated = items
         updated[index].isPinned.toggle()
         items = updated
         sortItems()
-        // Pinning can push budget over limit for unpinned images — re-apply limits, always save.
+        // Pinning can push the budget over the limit for unpinned images. Always save the pin.
         _ = applyLimits()
-        persist()
+        _ = persistOrRestore(previous: previous, retireMark: mark)
     }
 
     func remove(_ id: UUID) {
         guard let item = items.first(where: { $0.id == id }) else { return }
+        let previous = items
+        let mark = retiredPayloadNames.count
         items = items.filter { $0.id != id }
         if let name = item.imagePayloadName {
-            deletePayloadIfUnused(name)
+            retiredPayloadNames.append(name)
         }
+        guard persistOrRestore(previous: previous, retireMark: mark) else { return }
         thumbnailCache.removeValue(forKey: id)
-        persist()
     }
 
     /// Removes every unpinned clip. Pinned clips are kept and stay pinned.
@@ -154,28 +165,36 @@ final class HistoryStore: ObservableObject {
         let removed = items.filter { !$0.isPinned }
         let kept = items.filter(\.isPinned)
         guard kept.count != items.count else { return }
+        let previous = items
+        let mark = retiredPayloadNames.count
         items = kept
         for item in removed {
             if let name = item.imagePayloadName {
-                deletePayloadIfUnused(name)
+                retiredPayloadNames.append(name)
             }
+        }
+        guard persistOrRestore(previous: previous, retireMark: mark) else { return }
+        for item in removed {
             thumbnailCache.removeValue(forKey: item.id)
         }
-        persist()
     }
 
     func clearAll() {
         guard !items.isEmpty else { return }
-        for item in items {
-            if let name = item.imagePayloadName { deletePayloadFile(named: name) }
+        let previous = items
+        let mark = retiredPayloadNames.count
+        for item in previous {
+            if let name = item.imagePayloadName {
+                retiredPayloadNames.append(name)
+            }
         }
         items = []
+        guard persistOrRestore(previous: previous, retireMark: mark) else { return }
         thumbnailCache.removeAll()
-        // Best-effort wipe leftover payload files
+        // History is empty. Remove leftover payload files, including ones no clip named.
         if let files = try? FileManager.default.contentsOfDirectory(at: payloadsDir, includingPropertiesForKeys: nil) {
             for url in files { try? FileManager.default.removeItem(at: url) }
         }
-        persist()
     }
 
     func item(id: UUID) -> ClipboardItem? {
@@ -196,9 +215,8 @@ final class HistoryStore: ObservableObject {
 
     /// Load PNG bytes for re-copy (full payload). Prefer `thumbnail(for:)` in list UI.
     func imageData(for item: ClipboardItem) -> Data? {
-        if let name = item.imagePayloadName, let safe = safePayloadName(name) {
-            let url = payloadsDir.appendingPathComponent(safe)
-            if let data = try? Data(contentsOf: url) { return data }
+        if let name = item.imagePayloadName, let file = regularPayloadFile(named: name) {
+            if let data = try? Data(contentsOf: file.url) { return data }
         }
         return item.imagePNGData
     }
@@ -211,10 +229,9 @@ final class HistoryStore: ObservableObject {
             items: items,
             loadPayload: { name in
                 let safe = try HistoryArchive.validatePayloadName(name)
-                let url = self.payloadsDir.appendingPathComponent(safe)
-                guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+                guard let file = self.regularPayloadFile(named: safe) else { return nil }
                 do {
-                    return try Data(contentsOf: url)
+                    return try Data(contentsOf: file.url)
                 } catch {
                     throw HistoryArchiveError.readFailed(error.localizedDescription)
                 }
@@ -403,16 +420,14 @@ final class HistoryStore: ObservableObject {
         protected: Set<String>,
         taken: Set<String>
     ) throws -> String {
-        let preferredURL = payloadsDir.appendingPathComponent(preferred)
         if !protected.contains(preferred),
            !taken.contains(preferred),
-           !FileManager.default.fileExists(atPath: preferredURL.path) {
+           !payloadPathOccupied(preferred) {
             return preferred
         }
         for _ in 0..<8 {
             let name = "\(UUID().uuidString).png"
-            let url = payloadsDir.appendingPathComponent(name)
-            if !protected.contains(name), !taken.contains(name), !FileManager.default.fileExists(atPath: url.path) {
+            if !protected.contains(name), !taken.contains(name), !payloadPathOccupied(name) {
                 return name
             }
         }
@@ -440,6 +455,7 @@ final class HistoryStore: ObservableObject {
 
     /// Applies item-count and payload-byte limits. Returns whether `items` changed.
     /// The image budget counts payloads named by the items being kept, not every file in Payloads/.
+    /// Dropped payload files stay on disk until history.json is saved.
     @discardableResult
     private func applyLimits() -> Bool {
         let limited = limit(items)
@@ -447,13 +463,13 @@ final class HistoryStore: ObservableObject {
         let changed = limited.kept.map(\.id) != items.map(\.id)
         guard changed else { return false }
         let keptNames = Set(limited.kept.compactMap(\.imagePayloadName))
-        for name in limited.droppedPayloads where !keptNames.contains(name) {
-            deletePayloadFile(named: name)
-        }
         for id in limited.droppedIDs {
             thumbnailCache.removeValue(forKey: id)
         }
         items = limited.kept
+        for name in limited.droppedPayloads where !keptNames.contains(name) {
+            retiredPayloadNames.append(name)
+        }
         return true
     }
 
@@ -470,6 +486,11 @@ final class HistoryStore: ObservableObject {
         let url = payloadsDir.appendingPathComponent(name)
         do {
             try FileManager.default.createDirectory(at: payloadsDir, withIntermediateDirectories: true)
+            // A symlink at this name is left in place. Following it would write outside Payloads.
+            if payloadPathOccupied(name) {
+                NSLog("ClipKeep: failed to write payload \(name): path is already present")
+                return item
+            }
             try data.write(to: url, options: [.atomic])
             var copy = item
             copy.imagePayloadName = name
@@ -484,13 +505,15 @@ final class HistoryStore: ObservableObject {
     /// A name another clip already uses is left alone. The new bytes go to a fresh file instead.
     private func allocatePayloadName(preferred: String) -> String? {
         if let safe = safePayloadName(preferred),
-           !items.contains(where: { $0.imagePayloadName == safe }) {
+           !items.contains(where: { $0.imagePayloadName == safe }),
+           !payloadPathOccupied(safe) {
             return safe
         }
         for _ in 0..<8 {
             let name = "\(UUID().uuidString).png"
             if safePayloadName(name) != nil,
-               !items.contains(where: { $0.imagePayloadName == name }) {
+               !items.contains(where: { $0.imagePayloadName == name }),
+               !payloadPathOccupied(name) {
                 return name
             }
         }
@@ -582,6 +605,30 @@ final class HistoryStore: ObservableObject {
         return safe
     }
 
+    /// A regular file in Payloads/ for this name. Symlinks are refused so a payload cannot read or replace a file outside that folder.
+    private func regularPayloadFile(named name: String) -> (url: URL, size: Int64)? {
+        guard let safe = safePayloadName(name) else { return nil }
+        let url = payloadsDir.appendingPathComponent(safe)
+        guard let info = linkStat(at: url), (info.st_mode & S_IFMT) == S_IFREG else { return nil }
+        return (url, Int64(info.st_size))
+    }
+
+    /// True when any directory entry, including a symlink, already uses this payload name.
+    private func payloadPathOccupied(_ name: String) -> Bool {
+        guard let safe = safePayloadName(name) else { return true }
+        return linkStat(at: payloadsDir.appendingPathComponent(safe)) != nil
+    }
+
+    private func linkStat(at url: URL) -> Darwin.stat? {
+        var info = Darwin.stat()
+        let rc: Int32 = url.withUnsafeFileSystemRepresentation { pointer in
+            guard let pointer else { return -1 }
+            return lstat(pointer, &info)
+        }
+        guard rc == 0 else { return nil }
+        return info
+    }
+
     private func referencedPayloadNames() -> Set<String> {
         Set(items.compactMap(\.imagePayloadName))
     }
@@ -667,20 +714,29 @@ final class HistoryStore: ObservableObject {
             let pinnedNames = Set(kept.filter(\.isPinned).compactMap(\.imagePayloadName))
             let unpinnedImages = kept.filter { !$0.isPinned && payloadSize(for: $0) > 0 }
             var groups: [PayloadTrimGroup] = []
-            var groupedNames = Set<String>()
+            var seenNames = Set<String>()
+            var indexByName: [String: Int] = [:]
             for item in unpinnedImages {
                 if let name = item.imagePayloadName {
-                    // Removing one reference leaves the file, so a pinned clip keeps every clip that shares it.
-                    if pinnedNames.contains(name) || groupedNames.contains(name) { continue }
-                    groupedNames.insert(name)
-                    let members = unpinnedImages.filter { $0.imagePayloadName == name }
+                    // One reference would leave the file, so a pinned clip keeps every clip that shares it.
+                    if pinnedNames.contains(name) { continue }
+                    if let index = indexByName[name] {
+                        groups[index].ids.append(item.id)
+                        if item.createdAt > groups[index].latest {
+                            groups[index].latest = item.createdAt
+                        }
+                        continue
+                    }
+                    // A missing file is recorded once so later clips that name it are not scanned again.
+                    if !seenNames.insert(name).inserted { continue }
                     let bytes = payloadFileSize(named: name)
-                    guard bytes > 0, let latest = members.map(\.createdAt).max() else { continue }
+                    guard bytes > 0 else { continue }
+                    indexByName[name] = groups.count
                     groups.append(PayloadTrimGroup(
-                        ids: members.map(\.id),
+                        ids: [item.id],
                         payloadName: name,
                         bytes: bytes,
-                        latest: latest
+                        latest: item.createdAt
                     ))
                 } else {
                     let bytes = Int64(item.imagePNGData?.count ?? 0)
@@ -731,14 +787,7 @@ final class HistoryStore: ObservableObject {
     }
 
     private func payloadFileSize(named name: String) -> Int64 {
-        guard let name = safePayloadName(name) else { return 0 }
-        let url = payloadsDir.appendingPathComponent(name)
-        if let values = try? url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey]),
-           values.isRegularFile != false,
-           let size = values.fileSize {
-            return Int64(size)
-        }
-        return 0
+        regularPayloadFile(named: name)?.size ?? 0
     }
 
     private func logPayloadBudget(_ limited: LimitedHistory) {
@@ -827,11 +876,10 @@ final class HistoryStore: ObservableObject {
         }
         items = decoded
         sortItems()
+        // history.json still has this list until a rewrite succeeds.
+        let loaded = items
+        let retireMark = retiredPayloadNames.count
         var needsPersist = false
-        // A pretty-printed file has raw line breaks. String newlines are escaped, so this only matches formatting.
-        if data.contains(0x0A) || data.contains(0x0D) {
-            needsPersist = true
-        }
         if neutralizeUnsafePayloadNames() {
             needsPersist = true
         }
@@ -847,18 +895,49 @@ final class HistoryStore: ObservableObject {
         if applyLimits() {
             needsPersist = true
         }
-        pruneOrphanPayloads()
+        // Pretty printing, object records, nulls, and empty fields all differ from the compact array form.
+        if !needsPersist, let encoded = try? encoder.encode(items), encoded != data {
+            needsPersist = true
+        }
+        // Delete unreferenced images only once history.json matches `items`.
+        // A failed rewrite keeps the loaded clips, because the file still names them.
         if needsPersist {
-            persist()
+            if persistOrRestore(previous: loaded, retireMark: retireMark) {
+                pruneOrphanPayloads()
+            }
+        } else {
+            pruneOrphanPayloads()
         }
     }
 
-    private func persist() {
+    /// Writes history.json, then deletes payloads the saved history no longer names.
+    @discardableResult
+    private func persist() -> Bool {
         do {
             try writeHistory(items)
         } catch {
             NSLog("ClipKeep: failed to save history: \(error.localizedDescription)")
+            return false
         }
+        let pending = retiredPayloadNames
+        retiredPayloadNames.removeAll()
+        for name in pending {
+            deletePayloadIfUnused(name)
+        }
+        return true
+    }
+
+    /// Saves `items`. On failure, puts `previous` back and forgets names queued after `retireMark`.
+    @discardableResult
+    private func persistOrRestore(previous: [ClipboardItem], retireMark: Int) -> Bool {
+        if persist() {
+            return true
+        }
+        items = previous
+        if retiredPayloadNames.count > retireMark {
+            retiredPayloadNames.removeSubrange(retireMark...)
+        }
+        return false
     }
 
     private func writeHistory(_ list: [ClipboardItem]) throws {

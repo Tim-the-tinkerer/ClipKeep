@@ -18,6 +18,7 @@ enum HistoryArchiveSelfTest {
             deterministicEncoding,
             rejectsBadMagic,
             rejectsFutureVersion,
+            exportFormatReadsLegacyAndRejectsUnknown,
             rejectsUnsafePath,
             rejectsTruncation,
             rejectsMissingPayload,
@@ -25,8 +26,13 @@ enum HistoryArchiveSelfTest {
             storeRoundTripReplaceMergeAndTrim,
             sharedPayloadSurvivesRemoval,
             repeatedCopyKeepsImageWhenSaveFails,
+            failedHistorySaveKeepsPayload,
+            failedLaunchTrimKeepsClip,
             unsafePayloadNameStaysInsidePayloads,
+            symlinkPayloadIsNotFollowed,
+            containerFitsFullImageHistory,
             historyFileIsCompact,
+            historyOmitsUnusedFields,
             copyLeavesClipboardWhenClipIsEmpty,
             ImageCaptureSelfTest.run,
         ]
@@ -173,6 +179,105 @@ enum HistoryArchiveSelfTest {
             return nil
         } catch {
             return "version 2 threw \(error.localizedDescription)"
+        }
+    }
+
+    private static func exportFormatReadsLegacyAndRejectsUnknown() -> String? {
+        let legacyID = UUID(uuidString: "ABCDABCD-ABCD-ABCD-ABCD-ABCDABCDABCD")!
+        let manifest = """
+        {"appVersion":"1.2.0","exportedAt":"2023-11-14T22:13:20Z","format":"CLIPKEEP/1","itemCount":1,"pinnedCount":1}
+        """
+        let history = """
+        [{"contentHash":"hash-legacy","createdAt":"2023-11-14T22:13:20Z","id":"\(legacyID.uuidString)","isPinned":true,"kind":"text","preview":"Legacy","text":"Legacy clip"}]
+        """
+        do {
+            let data = try HistoryArchive.encodeContainer(files: [
+                ("manifest.json", Data(manifest.utf8)),
+                ("history.json", Data(history.utf8)),
+            ])
+            let decoded = try HistoryArchive.read(data: data)
+            guard decoded.manifest.format == HistoryArchive.legacyFormatID else {
+                return "CLIPKEEP/1 was relabeled"
+            }
+            guard decoded.items.count == 1, decoded.items[0].text == "Legacy clip", decoded.items[0].isPinned else {
+                return "CLIPKEEP/1 object record was not read"
+            }
+        } catch {
+            return "CLIPKEEP/1 object export failed: \(error.localizedDescription)"
+        }
+
+        do {
+            let data = try HistoryArchive.encodeContainer(files: [
+                ("manifest.json", Data(manifest.utf8)),
+            ])
+            _ = try HistoryArchive.read(data: data)
+            return "CLIPKEEP/1 without history was accepted"
+        } catch HistoryArchiveError.damaged("missing history") {
+        } catch {
+            return "CLIPKEEP/1 without history threw \(error.localizedDescription)"
+        }
+
+        let current = sampleItem(
+            id: legacyID,
+            createdAt: stamp,
+            isPinned: true,
+            kind: .text,
+            preview: "Legacy",
+            text: "Legacy clip",
+            contentHash: "hash-legacy"
+        )
+        do {
+            let archive = try HistoryArchive.build(
+                items: [current],
+                loadPayload: { _ in nil },
+                exportedAt: stamp,
+                appVersion: "1.2.12"
+            )
+            guard archive.manifest.format == HistoryArchive.formatID else { return "new export is not CLIPKEEP/2" }
+            var files = try HistoryArchive.decodeContainer(try archive.encodedData())
+            guard let manifestIndex = files.firstIndex(where: { $0.path == "manifest.json" }),
+                  var object = try JSONSerialization.jsonObject(with: files[manifestIndex].data) as? [String: Any]
+            else {
+                return "new export is missing a manifest"
+            }
+            object["format"] = HistoryArchive.legacyFormatID
+            let manifestData = try JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys])
+            files[manifestIndex] = ("manifest.json", manifestData)
+            let arrayLegacy = try HistoryArchive.read(data: try HistoryArchive.encodeContainer(files: files))
+            guard arrayLegacy.manifest.format == HistoryArchive.legacyFormatID else {
+                return "CLIPKEEP/1 array export was relabeled"
+            }
+            guard arrayLegacy.items.count == 1, arrayLegacy.items[0].text == "Legacy clip" else {
+                return "CLIPKEEP/1 array export was not read"
+            }
+        } catch {
+            return "CLIPKEEP/1 array export failed: \(error.localizedDescription)"
+        }
+
+        let unknown = manifest.replacingOccurrences(of: "CLIPKEEP/1", with: "CLIPKEEP/3")
+        let futureRecords = #"{"clips":[{"shape":"future"}]}"#
+        do {
+            let data = try HistoryArchive.encodeContainer(files: [
+                ("manifest.json", Data(unknown.utf8)),
+                ("history.json", Data(futureRecords.utf8)),
+            ])
+            _ = try HistoryArchive.read(data: data)
+            return "CLIPKEEP/3 was accepted"
+        } catch HistoryArchiveError.unsupportedFormat(let format) where format == "CLIPKEEP/3" {
+        } catch {
+            return "CLIPKEEP/3 threw \(error.localizedDescription)"
+        }
+
+        do {
+            let data = try HistoryArchive.encodeContainer(files: [
+                ("manifest.json", Data(unknown.utf8)),
+            ])
+            _ = try HistoryArchive.read(data: data)
+            return "CLIPKEEP/3 without history was accepted"
+        } catch HistoryArchiveError.unsupportedFormat(let format) where format == "CLIPKEEP/3" {
+            return nil
+        } catch {
+            return "CLIPKEEP/3 without history threw \(error.localizedDescription)"
         }
     }
 
@@ -695,6 +800,178 @@ enum HistoryArchiveSelfTest {
         return nil
     }
 
+    /// A failed history.json write must keep the clip and its image. A later successful save still trims.
+    private static func failedHistorySaveKeepsPayload() -> String? {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("clipkeep-save-fail-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let imageID = UUID(uuidString: "12121212-1212-1212-1212-121212121212")!
+        let name = "\(imageID.uuidString).png"
+        let png = paddedPNG(1_200 * 1024)
+        let item = sampleItem(
+            id: imageID,
+            createdAt: stamp,
+            kind: .image,
+            preview: "kept",
+            imagePayloadName: name,
+            contentHash: "hash-save-fail"
+        )
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        encoder.dateEncodingStrategy = .iso8601
+        let historyURL = root.appendingPathComponent("history.json")
+        let payloadURL = root.appendingPathComponent("Payloads", isDirectory: true).appendingPathComponent(name)
+        do {
+            try FileManager.default.createDirectory(
+                at: payloadURL.deletingLastPathComponent(),
+                withIntermediateDirectories: true
+            )
+            try png.write(to: payloadURL)
+            try encoder.encode([item]).write(to: historyURL)
+        } catch {
+            return "could not plant history for a failed save: \(error.localizedDescription)"
+        }
+
+        let store = HistoryStore(storageDirectory: root, settings: .default)
+        guard store.items.count == 1, store.items[0].id == imageID else {
+            return "failed-save fixture dropped the clip"
+        }
+        guard (try? Data(contentsOf: payloadURL)) == png else {
+            return "failed-save fixture dropped the image"
+        }
+
+        func blockHistory() -> String? {
+            do {
+                try FileManager.default.removeItem(at: historyURL)
+                try FileManager.default.createDirectory(at: historyURL, withIntermediateDirectories: true)
+            } catch {
+                return error.localizedDescription
+            }
+            return nil
+        }
+        func allowHistory() -> String? {
+            do {
+                try FileManager.default.removeItem(at: historyURL)
+            } catch {
+                return error.localizedDescription
+            }
+            return nil
+        }
+        func stillKept(_ label: String) -> String? {
+            guard store.items.count == 1, store.items[0].id == imageID else {
+                return "\(label) dropped the clip"
+            }
+            guard (try? Data(contentsOf: payloadURL)) == png else {
+                return "\(label) deleted the image"
+            }
+            return nil
+        }
+
+        if let error = blockHistory() { return "could not block history saves: \(error)" }
+        store.clearAll()
+        if let error = stillKept("failed clear") { return error }
+        store.clearUnpinned()
+        if let error = stillKept("failed clear unpinned") { return error }
+        store.remove(imageID)
+        if let error = stillKept("failed remove") { return error }
+
+        if let error = allowHistory() { return "could not allow history saves: \(error)" }
+        store.togglePin(imageID)
+        guard store.items.count == 1, store.items[0].isPinned else {
+            return "pin after a failed save dropped the clip"
+        }
+        guard (try? Data(contentsOf: payloadURL)) == png else {
+            return "pin after a failed save deleted the image"
+        }
+        store.togglePin(imageID)
+        if let error = stillKept("unpin after a failed save") { return error }
+
+        if let error = blockHistory() { return "could not block history saves again: \(error)" }
+        var tight = AppSettings.default
+        tight.maxPayloadStorageMB = 1
+        store.settings = tight
+        if let error = stillKept("failed budget trim") { return error }
+
+        if let error = allowHistory() { return "could not allow history saves again: \(error)" }
+        var roomy = AppSettings.default
+        roomy.maxPayloadStorageMB = 200
+        store.settings = roomy
+        if let error = stillKept("save after a failed trim") { return error }
+        store.settings = tight
+        guard store.items.isEmpty else { return "budget trim kept the clip after history could be saved" }
+        guard FileManager.default.fileExists(atPath: payloadURL.path) == false else {
+            return "budget trim left the image after history could be saved"
+        }
+        return nil
+    }
+
+    /// A budget trim that cannot rewrite history.json during launch keeps the clip in the panel.
+    private static func failedLaunchTrimKeepsClip() -> String? {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("clipkeep-launch-trim-\(UUID().uuidString)", isDirectory: true)
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: root.path)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let imageID = UUID(uuidString: "13131313-1313-1313-1313-131313131313")!
+        let name = "\(imageID.uuidString).png"
+        let png = paddedPNG(1_200 * 1024)
+        let item = sampleItem(
+            id: imageID,
+            createdAt: stamp,
+            kind: .image,
+            preview: "launch",
+            imagePayloadName: name,
+            contentHash: "hash-launch-trim"
+        )
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        encoder.dateEncodingStrategy = .iso8601
+        let payloadURL = root.appendingPathComponent("Payloads", isDirectory: true).appendingPathComponent(name)
+        do {
+            try FileManager.default.createDirectory(
+                at: payloadURL.deletingLastPathComponent(),
+                withIntermediateDirectories: true
+            )
+            try png.write(to: payloadURL)
+            try encoder.encode([item]).write(to: root.appendingPathComponent("history.json"))
+            try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: root.path)
+        } catch {
+            return "could not plant a read-only history: \(error.localizedDescription)"
+        }
+
+        var tight = AppSettings.default
+        tight.maxPayloadStorageMB = 1
+        let store = HistoryStore(storageDirectory: root, settings: tight)
+        guard store.items.contains(where: { $0.id == imageID }) else {
+            return "failed launch trim dropped the clip"
+        }
+        guard (try? Data(contentsOf: payloadURL)) == png else {
+            return "failed launch trim deleted the image"
+        }
+
+        do {
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: root.path)
+        } catch {
+            return "could not restore history writes: \(error.localizedDescription)"
+        }
+        store.add(sampleItem(
+            id: UUID(uuidString: "14141414-1414-1414-1414-141414141414")!,
+            createdAt: stamp.addingTimeInterval(5),
+            kind: .text,
+            preview: "note",
+            text: "note",
+            contentHash: "hash-launch-note"
+        ))
+        guard store.items.contains(where: { $0.id == imageID }) == false else {
+            return "launch trim kept the clip after history could be saved"
+        }
+        guard FileManager.default.fileExists(atPath: payloadURL.path) == false else {
+            return "launch trim left the image after history could be saved"
+        }
+        return nil
+    }
+
     private static func unsafePayloadNameStaysInsidePayloads() -> String? {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("clipkeep-escape-\(UUID().uuidString)", isDirectory: true)
@@ -729,6 +1006,111 @@ enum HistoryArchiveSelfTest {
             return "remove deleted a file outside Payloads"
         }
         return nil
+    }
+
+    private static func symlinkPayloadIsNotFollowed() -> String? {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("clipkeep-symlink-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let secret = root.appendingPathComponent("secret.bin")
+        let secretBytes = Data("outside-secret".utf8)
+        let itemID = UUID(uuidString: "88888888-8888-8888-8888-888888888888")!
+        let payloadName = "\(itemID.uuidString).png"
+        let item = sampleItem(
+            id: itemID,
+            createdAt: stamp,
+            kind: .image,
+            preview: "symlink",
+            imagePayloadName: payloadName,
+            contentHash: "hash-symlink"
+        )
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        encoder.dateEncodingStrategy = .iso8601
+        let payloads = root.appendingPathComponent("Payloads", isDirectory: true)
+        do {
+            try FileManager.default.createDirectory(at: payloads, withIntermediateDirectories: true)
+            try secretBytes.write(to: secret)
+            try FileManager.default.createSymbolicLink(
+                at: payloads.appendingPathComponent(payloadName),
+                withDestinationURL: secret
+            )
+            try encoder.encode([item]).write(to: root.appendingPathComponent("history.json"))
+        } catch {
+            return "could not plant a symlink payload: \(error.localizedDescription)"
+        }
+
+        let store = HistoryStore(storageDirectory: root, settings: .default)
+        guard store.items.count == 1 else { return "symlink payload dropped the clip" }
+        guard store.imageData(for: store.items[0]) == nil else { return "symlink payload was read" }
+        guard (try? Data(contentsOf: secret)) == secretBytes else {
+            return "opening history changed a file outside Payloads"
+        }
+        if let archive = try? store.makeHistoryArchive(exportedAt: stamp),
+           archive.payloads.values.contains(secretBytes) {
+            return "export packed a file outside Payloads"
+        }
+
+        let writeID = UUID(uuidString: "99999999-9999-9999-9999-999999999999")!
+        let writeName = "\(writeID.uuidString).png"
+        do {
+            try FileManager.default.createSymbolicLink(
+                at: store.payloadsDir.appendingPathComponent(writeName),
+                withDestinationURL: secret
+            )
+        } catch {
+            return "could not plant a symlink for a new image: \(error.localizedDescription)"
+        }
+        store.add(sampleItem(
+            id: writeID,
+            createdAt: stamp.addingTimeInterval(5),
+            kind: .image,
+            preview: "pixel",
+            imagePNGData: pngRed,
+            contentHash: "hash-symlink-write"
+        ))
+        guard (try? Data(contentsOf: secret)) == secretBytes else {
+            return "saving an image wrote through a symlink payload"
+        }
+        guard let saved = store.items.first(where: { $0.id == writeID }) else {
+            return "saving an image dropped the clip"
+        }
+        guard store.imageData(for: saved) == pngRed else { return "saving an image dropped the picture" }
+        guard saved.imagePayloadName != writeName else { return "saving an image used a symlink payload name" }
+
+        store.remove(itemID)
+        guard (try? Data(contentsOf: secret)) == secretBytes else {
+            return "remove changed a file outside Payloads"
+        }
+        return nil
+    }
+
+    private static func containerFitsFullImageHistory() -> String? {
+        let clipCap = HistoryArchiveLimits.maxEntries
+        let containerCap = HistoryArchiveLimits.maxContainerEntries
+        guard containerCap == clipCap + 2 else {
+            return "container cap must leave room for manifest.json and history.json"
+        }
+        var files: [(String, Data)] = []
+        files.reserveCapacity(containerCap)
+        let empty = Data()
+        for index in 0..<containerCap {
+            files.append(("e\(index)", empty))
+        }
+        do {
+            let data = try HistoryArchive.encodeContainer(files: files)
+            let decoded = try HistoryArchive.decodeContainer(data)
+            guard decoded.count == containerCap else { return "container dropped an entry at the full-history cap" }
+        } catch {
+            return "full history container was refused: \(error.localizedDescription)"
+        }
+        files.append(("overflow", empty))
+        do {
+            _ = try HistoryArchive.encodeContainer(files: files)
+            return "container accepted more files than a full history"
+        } catch {
+            return nil
+        }
     }
 
     private static func historyFileIsCompact() -> String? {
@@ -776,6 +1158,87 @@ enum HistoryArchiveSelfTest {
         }
         if written.contains(0x0A) || written.contains(0x0D) {
             return "new history.json was pretty-printed"
+        }
+        return nil
+    }
+
+    private static func historyOmitsUnusedFields() -> String? {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("clipkeep-array-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let id = UUID(uuidString: "77777777-8888-9999-AAAA-BBBBBBBBBBBB")!
+        let old = """
+        [{"contentHash":"hash-old","createdAt":"2023-11-14T22:13:20Z","fileBookmarks":[],"filePaths":["/Users/example/Report.pdf"],"id":"\(id.uuidString)","imagePNGData":null,"isPinned":false,"kind":"files","preview":"Report.pdf","sourceBundleID":null,"text":""}]
+        """
+        let historyURL = root.appendingPathComponent("history.json")
+        do {
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            try Data(old.utf8).write(to: historyURL)
+        } catch {
+            return "could not plant an object history: \(error.localizedDescription)"
+        }
+
+        let store = HistoryStore(storageDirectory: root, settings: .default)
+        guard store.items.count == 1 else { return "object history was not read" }
+        guard store.items[0].filePaths == ["/Users/example/Report.pdf"] else { return "object history dropped the file path" }
+        guard store.items[0].isPinned == false, store.items[0].text == nil, store.items[0].sourceBundleID == nil else {
+            return "object history kept an unused field"
+        }
+        guard let saved = try? Data(contentsOf: historyURL) else { return "array history was not written" }
+        guard let rows = jsonRows(saved) else { return "rewritten history.json was not an array of arrays" }
+        guard let row = rows.first else { return "rewritten history lost the clip" }
+        if row.contains(where: { $0 is NSNull }) { return "history.json still contains null" }
+        guard row.contains(where: { ($0 as? String) == "isPinned" }) == false else {
+            return "history.json still stores a false pin"
+        }
+        guard row.contains(where: { ($0 as? String) == "fileBookmarks" }) == false else {
+            return "history.json still stores an empty bookmark list"
+        }
+        guard let paths = field("filePaths", in: row) as? [String], paths == ["/Users/example/Report.pdf"] else {
+            return "file paths were not stored as an array"
+        }
+
+        let again = HistoryStore(storageDirectory: root, settings: .default)
+        guard again.items.count == 1, again.items[0].id == id else { return "second load changed the clip" }
+        guard (try? Data(contentsOf: historyURL)) == saved else { return "second load rewrote array history" }
+
+        let freshRoot = root.appendingPathComponent("fresh", isDirectory: true)
+        let fresh = HistoryStore(storageDirectory: freshRoot, settings: .default)
+        fresh.add(sampleItem(
+            id: id,
+            createdAt: stamp,
+            kind: .text,
+            preview: "one",
+            text: "one\ntwo",
+            contentHash: "hash-array"
+        ))
+        guard let written = try? Data(contentsOf: freshRoot.appendingPathComponent("history.json")),
+              let freshRows = jsonRows(written),
+              let freshRow = freshRows.first
+        else { return "new history.json was not an array of arrays" }
+        guard freshRow.contains(where: { $0 is NSNull }) == false else { return "new history.json contains null" }
+        guard field("text", in: freshRow) as? String == "one\ntwo" else { return "new history dropped the text" }
+        guard field("filePaths", in: freshRow) == nil else {
+            return "new text clip stored an empty path list"
+        }
+        guard field("isPinned", in: freshRow) == nil else { return "new text clip stored a false pin" }
+        return nil
+    }
+
+    private static func jsonRows(_ data: Data) -> [[Any]]? {
+        guard let rows = try? JSONSerialization.jsonObject(with: data) as? [Any] else { return nil }
+        return rows.compactMap { $0 as? [Any] }
+    }
+
+    /// Optional fields begin after id, date, kind, preview, and content hash.
+    private static func field(_ key: String, in row: [Any]) -> Any? {
+        var index = 5
+        while index < row.count {
+            guard let name = row[index] as? String else { return nil }
+            if name == key {
+                return index + 1 < row.count ? row[index + 1] : nil
+            }
+            index += 2
         }
         return nil
     }

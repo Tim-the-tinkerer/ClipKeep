@@ -3,7 +3,8 @@ import UniformTypeIdentifiers
 
 /// Local snapshot of the whole clipboard history.
 ///
-/// CLIPKEEP/1 is one file (extension `.clipkeep`). Nothing in the file is sent anywhere.
+/// A `.clipkeep` file is one local snapshot. Nothing in the file is sent anywhere.
+/// New files are CLIPKEEP/2 (array clip records). CLIPKEEP/1 still opens.
 /// Little-endian container, magic `CKH1`:
 ///
 /// ```
@@ -21,7 +22,10 @@ import UniformTypeIdentifiers
 /// Required entries are `manifest.json` and `history.json` (the same item schema as the live store).
 /// Image bytes are `payloads/<uuid>.png`. Settings are not included.
 struct HistoryArchive: Equatable {
-    static let formatID = "CLIPKEEP/1"
+    /// Format written by this app. Clip records are arrays.
+    static let formatID = "CLIPKEEP/2"
+    /// Earlier exports. Clip records may be objects, or the arrays written by 1.2.7.
+    static let legacyFormatID = "CLIPKEEP/1"
     static let containerVersion: UInt16 = 1
     static let fileExtension = "clipkeep"
     static let typeIdentifier = "com.clipkeep.history"
@@ -171,23 +175,31 @@ struct HistoryArchive: Equatable {
         guard let manifestData = byPath["manifest.json"] else {
             throw HistoryArchiveError.damaged("missing manifest")
         }
-        guard let historyData = byPath["history.json"] else {
-            throw HistoryArchiveError.damaged("missing history")
-        }
 
         let manifest: HistoryArchiveManifest
-        let decodedItems: [ClipboardItem]
         do {
             manifest = try decodeJSON(HistoryArchiveManifest.self, from: manifestData)
-            decodedItems = try decodeJSON([ClipboardItem].self, from: historyData)
         } catch let error as HistoryArchiveError {
             throw error
         } catch {
             throw HistoryArchiveError.damaged(error.localizedDescription)
         }
-
-        guard manifest.format == formatID else {
+        // Reject an unknown format before requiring history.json or decoding clips.
+        // A future export can omit history.json and still be unsupported, not damaged.
+        guard manifest.format == formatID || manifest.format == legacyFormatID else {
             throw HistoryArchiveError.unsupportedFormat(manifest.format)
+        }
+        guard let historyData = byPath["history.json"] else {
+            throw HistoryArchiveError.damaged("missing history")
+        }
+
+        let decodedItems: [ClipboardItem]
+        do {
+            decodedItems = try decodeJSON([ClipboardItem].self, from: historyData)
+        } catch let error as HistoryArchiveError {
+            throw error
+        } catch {
+            throw HistoryArchiveError.damaged(error.localizedDescription)
         }
         guard decodedItems.count <= HistoryArchiveLimits.maxEntries else {
             throw HistoryArchiveError.tooLarge("more than \(HistoryArchiveLimits.maxEntries) clips")
@@ -236,7 +248,7 @@ struct HistoryArchive: Equatable {
     // MARK: - Container
 
     static func encodeContainer(files: [(String, Data)]) throws -> Data {
-        guard files.count <= HistoryArchiveLimits.maxEntries else {
+        guard files.count <= HistoryArchiveLimits.maxContainerEntries else {
             throw HistoryArchiveError.tooLarge("too many entries")
         }
         var data = Data()
@@ -282,7 +294,7 @@ struct HistoryArchive: Equatable {
             throw HistoryArchiveError.damaged("unsupported flags")
         }
         let count = try reader.u32()
-        guard count <= UInt32(HistoryArchiveLimits.maxEntries) else {
+        guard count <= UInt32(HistoryArchiveLimits.maxContainerEntries) else {
             throw HistoryArchiveError.tooLarge("too many entries")
         }
 
@@ -459,7 +471,10 @@ struct HistoryArchiveManifest: Codable, Equatable {
 }
 
 enum HistoryArchiveLimits {
+    /// Maximum clips in one history.
     static let maxEntries = 100_000
+    /// A full image history is one payload per clip, plus manifest.json and history.json.
+    static let maxContainerEntries = maxEntries + 2
     static let maxEntryBytes = 128 * 1024 * 1024
     static let maxArchiveBytes = 8 * 1024 * 1024 * 1024
     static let maxPathBytes = 240
@@ -523,7 +538,7 @@ enum HistoryArchiveError: LocalizedError, Equatable {
         case .unsupportedVersion(let version):
             return "This history file uses container version \(version). ClipKeep reads version 1."
         case .unsupportedFormat(let format):
-            return "This history file uses format \(format). ClipKeep reads CLIPKEEP/1."
+            return "This history file uses format \(format). ClipKeep reads CLIPKEEP/1 and CLIPKEEP/2."
         case .damaged(let detail):
             return "This history file is damaged (\(detail))."
         case .missingPayload(let name):

@@ -10,6 +10,8 @@ final class HistoryPanelSession: ObservableObject {
     private var monitor: Any?
 
     weak var store: HistoryStore?
+    /// Popover window these shortcuts belong to. Nil until that view is on screen.
+    weak var panelWindow: NSWindow?
     var onCopy: ((ClipboardItem) -> Void)?
     var onFocusList: (() -> Void)?
 
@@ -45,7 +47,18 @@ final class HistoryPanelSession: ObservableObject {
         return false
     }
 
+    /// Shortcuts apply only while this panel is the key window.
+    /// A confirmation sheet, an alert, or a menu tracking loop keeps the key.
+    private func ownsPanelKeyEvent(_ event: NSEvent) -> Bool {
+        guard let panelWindow else { return false }
+        guard event.window === panelWindow, NSApp.keyWindow === panelWindow else { return false }
+        if NSApp.modalWindow != nil || panelWindow.attachedSheet != nil { return false }
+        if RunLoop.current.currentMode == .eventTracking { return false }
+        return true
+    }
+
     private func handle(_ event: NSEvent) -> NSEvent? {
+        guard ownsPanelKeyEvent(event) else { return event }
         if isTextInputActive() {
             if event.keyCode == 53 { // escape
                 onFocusList?()

@@ -1,6 +1,6 @@
 # ClipKeep
 
-**Version 1.2.6** (build 13) — a native macOS menu bar app that keeps a local clipboard history, with privacy exclusions for password managers and other sensitive apps.
+**Version 1.2.12** (build 19) — a native macOS menu bar app that keeps a local clipboard history, with privacy exclusions for password managers and other sensitive apps.
 
 **Source & updates:** [github.com/Tim-the-tinkerer/ClipKeep](https://github.com/Tim-the-tinkerer/ClipKeep)
 
@@ -15,13 +15,13 @@ See [CHANGELOG.md](CHANGELOG.md) for release notes.
 - **Image payloads on disk** — PNGs under `Payloads/`; `history.json` is compact JSON (metadata + filenames). A copied image file is snapshotted there too, and the original path is kept.
 - **Configurable image storage budget** (default 200 MB)
 - **File clips with security-scoped bookmarks** when the system provides resolvable URLs
-- **Keyboard-friendly** — ↑/↓, Return, Delete in the panel; global hotkey (default **⌘⇧V**)
+- **Keyboard-friendly** — ↑/↓, Return, Delete, and ⌘P while the history panel is key; a confirmation or another window keeps its own keys. Global hotkey default **⌘⇧V**
 - **Check for Updates** — compares the app version to the latest GitHub release and opens the project page (no silent auto-install)
 - **Password-manager aware by default** (best-effort; see [Privacy model](#privacy-model)):
   1. Honors `org.nspasteboard.ConcealedType` / `TransientType` (the standard signal from 1Password, Bitwarden, and others)
   2. Skips capture when a known password manager (or any app you add) is detected as frontmost
 - **Local only** — history under `~/Library/Application Support/ClipKeep/`
-- **Export / Import history** — a `.clipkeep` file of every clip (text, images, pins, file references). Merge adds clips that are not already here, or replace the current history with the file. Settings stay on this Mac. The file is not uploaded.
+- **Export / Import history** — a `.clipkeep` file (CLIPKEEP/2) of every clip (text, images, pins, file references). Merge adds clips that are not already here, or replace the current history with the file. CLIPKEEP/1 files still import. Settings stay on this Mac. The file is not uploaded.
 - Pause capture, clear unpinned or all, launch at login, and configurable max history size
 
 ## Requirements
@@ -93,14 +93,14 @@ ClipKeep **avoids storing secrets marked as concealed or copied while an exclude
 
 ```text
 ~/Library/Application Support/ClipKeep/
-├── history.json          # compact JSON: metadata, text, file paths/bookmarks (no large image Base64)
+├── history.json          # compact JSON arrays: metadata, text, file paths/bookmarks (no nulls, no large image Base64)
 └── Payloads/
-    └── <UUID>.png        # image bytes
+    └── <UUID>.png        # regular image files; symlinks are not followed
 ```
 
 File clips still record display paths (which may include usernames or folder names) plus security-scoped bookmarks when creation succeeds. A copied image file is also written into `Payloads/` as a PNG, so the picture remains if the original file moves. A copy that mixes images with other files stays a file list.
 
-`history.json` is one compact JSON array, with sorted keys and ISO-8601 dates. A pretty-printed file is rewritten in that form the next time ClipKeep loads it. The clip records stay the same.
+`history.json` is one compact JSON array. Each clip is an array: id, date, kind, preview, and content hash, then only the fields that are set. A false pin, nulls, empty strings, and empty path or bookmark lists are left out. File paths and bookmarks are JSON arrays. Dates are ISO-8601. An older object-shaped file is rewritten in this form the next time ClipKeep loads it. A build from before 1.2.7 cannot read that file, so the history looks empty. If that build then saves a clip, it writes over the same `history.json`. Back up `~/Library/Application Support/ClipKeep` before opening a pre-1.2.7 build. The array file stays readable in 1.2.7 and later until an older build replaces it. Removing a clip, clearing history, or trimming images deletes a picture only after `history.json` is saved. If that save fails, the clip and the picture stay. That includes a trim while ClipKeep is opening: the panel keeps the clips the file still names.
 
 ### History file
 
@@ -113,7 +113,9 @@ The file stays on this Mac. Settings (hotkey, exclusions, limits, launch at logi
 
 Opening a `.clipkeep` file launches ClipKeep and asks the same question.
 
-Format **CLIPKEEP/1** is a single file with magic `CKH1` (little-endian). It contains `manifest.json`, `history.json` (the same clip records as the live store), and `payloads/<uuid>.png`. The `history.json` inside this file stays pretty-printed. Images are PNG. A path that leaves the file, or a payload that is not a PNG, is refused and the current history is left unchanged.
+New exports are format **CLIPKEEP/2**. Clip records in the file are arrays. ClipKeep 1.2.8 and earlier accept only **CLIPKEEP/1**, and builds before the array records expect objects, so those versions cannot open a CLIPKEEP/2 file. They report an unsupported format. This version still opens CLIPKEEP/1, including older object records and the array records written by 1.2.7. An unrecognized format is rejected before ClipKeep looks for `history.json`. A CLIPKEEP/1 or CLIPKEEP/2 file that is missing `history.json` is damaged.
+
+The container is one file with magic `CKH1` (little-endian). It contains `manifest.json`, `history.json`, and `payloads/<uuid>.png`. A history of 100,000 image clips fits, because the file also stores the manifest and history. The `history.json` inside this file stays pretty-printed. Images are regular PNG files. A symlink payload is not packed. A path that leaves the file, or a payload that is not a PNG, is refused and the current history is left unchanged.
 
 ## Settings
 
@@ -133,7 +135,7 @@ Format **CLIPKEEP/1** is a single file with magic `CKH1` (little-endian). It con
 ```
 ClipKeep/
   Package.swift
-  AppInfo.plist              # Bundle ID + version (1.2.6 / build 13)
+  AppInfo.plist              # Bundle ID + version (1.2.12 / build 19)
   build-app.sh               # Release build → ClipKeep.app
   CHANGELOG.md
   Assets/
@@ -151,9 +153,9 @@ ClipKeep/
 
 | Field | Location | Current |
 |-------|----------|---------|
-| Marketing version | `CFBundleShortVersionString` in `AppInfo.plist` | **1.2.6** |
-| Build number | `CFBundleVersion` in `AppInfo.plist` | **13** |
-| UI display | `AppVersion` (reads packaged Info.plist) | e.g. `1.2.6 (13)` |
+| Marketing version | `CFBundleShortVersionString` in `AppInfo.plist` | **1.2.12** |
+| Build number | `CFBundleVersion` in `AppInfo.plist` | **19** |
+| UI display | `AppVersion` (reads packaged Info.plist) | e.g. `1.2.12 (19)` |
 
 Release history: [CHANGELOG.md](CHANGELOG.md).
 

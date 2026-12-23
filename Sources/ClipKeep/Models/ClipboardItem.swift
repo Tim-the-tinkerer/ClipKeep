@@ -136,41 +136,137 @@ extension ClipboardItem: Codable {
     }
 
     init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        id = try c.decode(UUID.self, forKey: .id)
-        createdAt = try c.decode(Date.self, forKey: .createdAt)
-        isPinned = try c.decodeIfPresent(Bool.self, forKey: .isPinned) ?? false
-        kind = try c.decode(ClipboardContentKind.self, forKey: .kind)
-        preview = try c.decode(String.self, forKey: .preview)
-        sourceBundleID = try c.decodeIfPresent(String.self, forKey: .sourceBundleID)
-        sourceAppName = try c.decodeIfPresent(String.self, forKey: .sourceAppName)
-        text = try c.decodeIfPresent(String.self, forKey: .text)
-        imagePayloadName = try c.decodeIfPresent(String.self, forKey: .imagePayloadName)
-        // Legacy Base64-in-JSON images
-        imagePNGData = try c.decodeIfPresent(Data.self, forKey: .imagePNGData)
-        filePaths = try c.decodeIfPresent([String].self, forKey: .filePaths) ?? []
-        fileBookmarks = try c.decodeIfPresent([Data].self, forKey: .fileBookmarks) ?? []
-        contentHash = try c.decode(String.self, forKey: .contentHash)
+        // Live history and CLIPKEEP/2 use arrays. CLIPKEEP/1 may be objects or arrays.
+        // A build that only decodes objects cannot read a migrated history.json and shows it as empty.
+        if var row = try? decoder.unkeyedContainer() {
+            self = try Self.decode(row: &row)
+            return
+        }
+        self = try Self.decode(object: try decoder.container(keyedBy: CodingKeys.self))
     }
 
+    /// `[id, createdAt, kind, preview, contentHash]`, then key/value pairs for fields that are actually set.
+    /// A false pin, nulls, empty strings, and empty path or bookmark lists are left out.
+    /// File paths and bookmarks, when present, are JSON arrays.
     func encode(to encoder: Encoder) throws {
-        var c = encoder.container(keyedBy: CodingKeys.self)
-        try c.encode(id, forKey: .id)
-        try c.encode(createdAt, forKey: .createdAt)
-        try c.encode(isPinned, forKey: .isPinned)
-        try c.encode(kind, forKey: .kind)
-        try c.encode(preview, forKey: .preview)
-        try c.encodeIfPresent(sourceBundleID, forKey: .sourceBundleID)
-        try c.encodeIfPresent(sourceAppName, forKey: .sourceAppName)
-        try c.encodeIfPresent(text, forKey: .text)
-        try c.encodeIfPresent(imagePayloadName, forKey: .imagePayloadName)
-        // Prefer external payload: do not re-embed large PNG once on disk.
-        if imagePayloadName == nil {
-            try c.encodeIfPresent(imagePNGData, forKey: .imagePNGData)
+        var row = encoder.unkeyedContainer()
+        try row.encode(id)
+        try row.encode(createdAt)
+        try row.encode(kind)
+        try row.encode(preview)
+        try row.encode(contentHash)
+        if isPinned {
+            try append(.isPinned, true, to: &row)
         }
-        try c.encode(filePaths, forKey: .filePaths)
-        try c.encode(fileBookmarks, forKey: .fileBookmarks)
-        try c.encode(contentHash, forKey: .contentHash)
+        if let sourceBundleID = Self.stored(sourceBundleID) {
+            try append(.sourceBundleID, sourceBundleID, to: &row)
+        }
+        if let sourceAppName = Self.stored(sourceAppName) {
+            try append(.sourceAppName, sourceAppName, to: &row)
+        }
+        if let text = Self.stored(text) {
+            try append(.text, text, to: &row)
+        }
+        if let imagePayloadName = Self.stored(imagePayloadName) {
+            try append(.imagePayloadName, imagePayloadName, to: &row)
+        } else if let imagePNGData, !imagePNGData.isEmpty {
+            try append(.imagePNGData, imagePNGData, to: &row)
+        }
+        if !filePaths.isEmpty {
+            try append(.filePaths, filePaths, to: &row)
+        }
+        if !fileBookmarks.isEmpty {
+            try append(.fileBookmarks, fileBookmarks, to: &row)
+        }
+    }
+
+    private static func stored(_ value: String?) -> String? {
+        guard let value, !value.isEmpty else { return nil }
+        return value
+    }
+
+    private func append<T: Encodable>(
+        _ key: CodingKeys,
+        _ value: T,
+        to row: inout UnkeyedEncodingContainer
+    ) throws {
+        try row.encode(key.rawValue)
+        try row.encode(value)
+    }
+
+    private static func decode(row: inout UnkeyedDecodingContainer) throws -> ClipboardItem {
+        let id = try row.decode(UUID.self)
+        let createdAt = try row.decode(Date.self)
+        let kind = try row.decode(ClipboardContentKind.self)
+        let preview = try row.decode(String.self)
+        let contentHash = try row.decode(String.self)
+        var isPinned = false
+        var sourceBundleID: String?
+        var sourceAppName: String?
+        var text: String?
+        var imagePayloadName: String?
+        var imagePNGData: Data?
+        var filePaths: [String] = []
+        var fileBookmarks: [Data] = []
+        while !row.isAtEnd {
+            let key = try row.decode(String.self)
+            switch key {
+            case CodingKeys.isPinned.rawValue:
+                isPinned = try row.decode(Bool.self)
+            case CodingKeys.sourceBundleID.rawValue:
+                sourceBundleID = stored(try row.decode(String.self))
+            case CodingKeys.sourceAppName.rawValue:
+                sourceAppName = stored(try row.decode(String.self))
+            case CodingKeys.text.rawValue:
+                text = stored(try row.decode(String.self))
+            case CodingKeys.imagePayloadName.rawValue:
+                imagePayloadName = stored(try row.decode(String.self))
+            case CodingKeys.imagePNGData.rawValue:
+                imagePNGData = try row.decode(Data.self)
+            case CodingKeys.filePaths.rawValue:
+                filePaths = try row.decode([String].self)
+            case CodingKeys.fileBookmarks.rawValue:
+                fileBookmarks = try row.decode([Data].self)
+            default:
+                throw DecodingError.dataCorruptedError(
+                    in: row,
+                    debugDescription: "Unknown clip field \(key)"
+                )
+            }
+        }
+        return ClipboardItem(
+            id: id,
+            createdAt: createdAt,
+            isPinned: isPinned,
+            kind: kind,
+            preview: preview,
+            sourceBundleID: sourceBundleID,
+            sourceAppName: sourceAppName,
+            text: text,
+            imagePayloadName: imagePayloadName,
+            imagePNGData: imagePNGData,
+            filePaths: filePaths,
+            fileBookmarks: fileBookmarks,
+            contentHash: contentHash
+        )
+    }
+
+    private static func decode(object c: KeyedDecodingContainer<CodingKeys>) throws -> ClipboardItem {
+        ClipboardItem(
+            id: try c.decode(UUID.self, forKey: .id),
+            createdAt: try c.decode(Date.self, forKey: .createdAt),
+            isPinned: try c.decodeIfPresent(Bool.self, forKey: .isPinned) ?? false,
+            kind: try c.decode(ClipboardContentKind.self, forKey: .kind),
+            preview: try c.decodeIfPresent(String.self, forKey: .preview) ?? "",
+            sourceBundleID: stored(try c.decodeIfPresent(String.self, forKey: .sourceBundleID)),
+            sourceAppName: stored(try c.decodeIfPresent(String.self, forKey: .sourceAppName)),
+            text: stored(try c.decodeIfPresent(String.self, forKey: .text)),
+            imagePayloadName: stored(try c.decodeIfPresent(String.self, forKey: .imagePayloadName)),
+            imagePNGData: try c.decodeIfPresent(Data.self, forKey: .imagePNGData),
+            filePaths: try c.decodeIfPresent([String].self, forKey: .filePaths) ?? [],
+            fileBookmarks: try c.decodeIfPresent([Data].self, forKey: .fileBookmarks) ?? [],
+            contentHash: try c.decode(String.self, forKey: .contentHash)
+        )
     }
 }
 
